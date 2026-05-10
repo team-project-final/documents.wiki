@@ -1,23 +1,16 @@
 # 9. Git 규칙 정의서
 
 > **프로젝트명**: Synapse — 통합 학습-지식 그래프 SaaS
-> **버전**: v2.0
+> **버전**: v2.0.1
 > **작성일**: 2026-05-07
-> **수정일**: 2026-05-09
+> **수정일**: 2026-05-10
 > **기술 스택**: Spring Boot 4, Flutter 3.x, FastAPI, PostgreSQL 16, Redis, Elasticsearch, Kafka, K8s
 
 > ⚠️ **v2.0 전면 개편 안내**
 >
 > 본 문서는 v1.x의 모노레포 가정에서 **4-서비스 폴리레포(+ 미러 + GitOps + Schema Registry)** 전제로 전면 재작성되었다. 근거: ADR-001 (10→4 서비스 통합) / ADR-002 (AI Service 통합) — 채택일 2026-05-09 (Appendix A·B).
 >
-> 본 개편의 전제와 일시적으로 어긋나는 위키 문서:
->  - `03_프로젝트_아키텍처_정의서` (여전히 10개 서비스 그림)
->  - `14_배포_가이드` (GitOps / ArgoCD ApplicationSet 미반영)
->  - `17_스케줄` (4주 일정 / 트랙 분배가 §0.3 매핑과 다름)
->  - `18_기술_스택_정의서` (Schema Registry / Spring Modulith 미반영)
->  - `10_환경_설정_템플릿` (10-서비스 docker-compose 가정)
->
-> 위 문서들은 본 09 v2.0 채택 직후 후속 작업으로 갱신된다. 신규 팀원은 충돌 시 09 v2.0을 우선한다.
+> 관련 위키 문서(`03_프로젝트_아키텍처_정의서` / `10_환경_설정_템플릿` / `14_배포_가이드` / `17_스케줄` / `18_기술_스택_정의서`)는 본 09 v2.0 채택 직후 모두 v2.0 정합 상태로 갱신 완료(2026-05-10).
 
 ---
 
@@ -1027,9 +1020,9 @@ synapse-gitops/v{YYYY}.{MM}.{DD}     예: synapse-gitops/v2026.05.10
 | #11 Schema Registry | synapse-shared 안 Avro + 호환성 검증 (Part B4) |
 | #12 Hybrid Repo Strategy | 3-Tier 하이브리드의 K8s 변형 (Part B1) |
 
-#### 위키 문서 매핑 (후속 갱신 항목 명시)
+#### 위키 문서 매핑 (v2.0 정합 갱신 완료)
 
-| 문서 | 후속 갱신 사항 |
+| 문서 | 갱신 내용 |
 |---|---|
 | `03_프로젝트_아키텍처_정의서` | 10개 서비스 그림 → 4개 서비스로 재구성. K8s 리소스 표 갱신 |
 | `10_환경_설정_템플릿` | docker-compose 4개 서비스로 재작성 |
@@ -1037,7 +1030,7 @@ synapse-gitops/v{YYYY}.{MM}.{DD}     예: synapse-gitops/v2026.05.10
 | `17_스케줄` | Phase 1~4 일정과 트랙 분배(§0.3 매핑)와 정합성 정리 |
 | `18_기술_스택_정의서` | Schema Registry, Spring Modulith, ArgoCD ApplicationSet 추가 |
 
-> 본 09 v2.0 채택 직후 위 5개 문서를 별도 spec → plan → 구현 사이클로 처리한다.
+> 위 5개 문서는 모두 2026-05-10 v2.0 정합 상태로 갱신 완료.
 
 ---
 
@@ -1135,3 +1128,4 @@ Appendix A·B            → SYNAPSE_Service_Consolidation §8 (Accepted로 상�
 | v1.0 | 2026-05-07 | Synapse Team | 초안 작성 (모노레포 가정) |
 | v1.1 | 2026-05-08 | Synapse Team | Community/Gamification/Notification 브랜치 예시 + 도메인 Scope 추가 |
 | v2.0 | 2026-05-09 | Synapse Team | 전면 개편 — 4-서비스 폴리레포 + 미러 + GitOps + Schema Registry 전제로 재작성. ADR-001/002 채택(2026-05-09). 두 source 문서(`SYNAPSE_Git_Rules_Polyrepo_Supplement.md` / `SYNAPSE_Service_Consolidation.md`) 본문 흡수. 부록으로 ADR 전문(A·B) 및 v1.x→v2.0 절 매핑표(C) 추가. 03/14/17/18/10 후속 갱신 안내 주의문 상단에 추가. |
+| v2.0.1 | 2026-05-10 | Synapse Team | 03/10/14/17/18 v2.0 정합 갱신 완료에 따라 상단 "일시적으로 어긋나는 위키 문서" 경고 블록을 갱신 완료 안내로 대체. C4 위키 매핑표 헤더·문구를 "후속 갱신 항목" → "정합 갱신 완료"로 수정. |
