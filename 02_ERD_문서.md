@@ -83,10 +83,23 @@ erDiagram
         timestamptz updated_at
     }
 
+    payment_history {
+        uuid id PK
+        uuid tenant_id FK
+        uuid subscription_id FK
+        varchar(100) stripe_payment_intent_id
+        numeric(10_2) amount
+        varchar(3) currency "USD|KRW"
+        varchar(20) status "succeeded|failed|refunded"
+        timestamptz paid_at
+        timestamptz created_at
+    }
+
     tenants ||--o{ tenant_members : "has"
     tenants ||--o| subscriptions : "subscribes"
     tenants ||--o{ usage_counters : "tracks"
     plan_quotas }o--|| subscriptions : "defines limits"
+    subscriptions ||--o{ payment_history : "has payments"
 ```
 
 ### 2.2.2 인증/사용자 도메인
@@ -328,11 +341,24 @@ erDiagram
         timestamptz ended_at
     }
 
+    review_daily_stats {
+        uuid id PK
+        uuid tenant_id FK
+        uuid user_id FK
+        date review_date
+        int review_count
+        int correct_count
+        int total_time_ms
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
     card_decks ||--o{ cards : "contains"
     cards ||--o{ card_reviews : "reviewed"
     cards }o--o| notes : "sourced from"
     review_sessions ||--o{ card_reviews : "includes"
     card_decks ||--o{ review_sessions : "session for"
+    review_daily_stats }o--|| users : "daily stats for"
 ```
 
 ### 2.2.5 AI/RAG 도메인
@@ -378,7 +404,24 @@ erDiagram
         timestamptz created_at
     }
 
+    ai_card_generations {
+        uuid id PK
+        uuid tenant_id FK
+        uuid user_id FK
+        uuid note_id FK
+        varchar(50) model
+        varchar(20) status "pending|processing|completed|failed"
+        int card_count
+        int prompt_tokens
+        int completion_tokens
+        numeric(10_4) cost_usd
+        timestamptz created_at
+        timestamptz completed_at
+    }
+
     llm_usage_logs ||--o{ llm_feedback : "receives"
+    ai_card_generations }o--|| users : "requested by"
+    ai_card_generations }o--o| notes : "generated from"
 ```
 
 ### 2.2.6 감사 도메인
@@ -721,6 +764,9 @@ uq_{table}_{columns}
 | leaderboard_entries | idx_lb_entries_leaderboard | (leaderboard_id, rank ASC) | B-tree |
 | notifications | idx_notifications_user | (tenant_id, user_id, is_read, created_at DESC) | B-tree |
 | device_tokens | idx_device_tokens_user | (tenant_id, user_id, is_active) | B-tree |
+| review_daily_stats | idx_review_daily_user_date | (tenant_id, user_id, review_date DESC) | B-tree |
+| ai_card_generations | idx_ai_card_gen_user | (tenant_id, user_id, created_at DESC) | B-tree |
+| payment_history | idx_payment_history_tenant | (tenant_id, subscription_id, paid_at DESC) | B-tree |
 
 ### 파티셔닝 전략
 
@@ -850,6 +896,8 @@ CREATE POLICY notifications_user_isolation ON notifications
          → usage_counters INCREMENT (Kafka)
          → Kafka: card.reviewed 발행
 
+복습 통계  → review_daily_stats UPSERT (일별 집계)
+
 [커뮤니티 도메인]
 덱 공유   → shared_decks INSERT
          → Kafka: community.deck.shared 발행
@@ -861,6 +909,12 @@ CREATE POLICY notifications_user_isolation ON notifications
 덱 복사   → Community Service → Card Service 내부 API (POST /internal/decks/copy)
          → deck_copies INSERT
          → shared_decks.download_count INCREMENT
+
+AI 카드 생성 → ai_card_generations INSERT (status=pending)
+            → LLM 호출 (비동기)
+            → cards INSERT (생성된 카드)
+            → ai_card_generations UPDATE (status=completed)
+            → llm_usage_logs INSERT
 
 그룹 생성 → study_groups INSERT
          → study_group_members INSERT (owner)
@@ -906,3 +960,12 @@ XP 적립   → xp_events INSERT
   - 모든 마이그레이션 되돌리기 가능하도록 작성
   - 대용량 테이블 변경 시 `CREATE INDEX CONCURRENTLY` 사용
   - RLS 정책은 별도 마이그레이션 파일로 관리
+
+---
+
+## 2.7 변경 이력
+
+| 버전 | 날짜 | 내용 | 작성자 |
+|------|------|------|--------|
+| v1.0 | 2026-05-07 | 최초 작성 | Synapse Team |
+| v1.1 | 2026-05-15 | review_daily_stats, ai_card_generations, payment_history 테이블 추가. 프로젝트 관리 문서 동기화. | Synapse Team |
