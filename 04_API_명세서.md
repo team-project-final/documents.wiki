@@ -855,6 +855,26 @@ GET /admin/users?q=검색어&status=active&limit=20&cursor=...
 
 사용자 삭제 (소프트 삭제, 30일 유예)
 
+### PUT /admin/users/{id}/mfa
+
+MFA 강제 해제 (인증기 분실 등 사용자 지원 시) — **super_admin 권한 전용**
+
+```json
+// Request
+{ "action": "disable", "reason": "user_lost_authenticator" }
+
+// Response 200
+{
+  "data": {
+    "id": "uuid",
+    "mfaEnabled": false,
+    "updatedAt": "2026-05-20T10:00:00Z"
+  }
+}
+```
+
+> 모든 호출은 `audit_logs`에 `user.mfa.force_disable` action으로 기록된다. `moderator`는 호출 시 `403 INSUFFICIENT_PRIVILEGES`.
+
 ### GET /admin/tenants
 
 테넌트 목록 관리
@@ -878,6 +898,118 @@ GET /admin/users?q=검색어&status=active&limit=20&cursor=...
 ```
 GET /admin/audit-logs?tenantId=uuid&action=note.create&from=2026-05-01&to=2026-05-07
 ```
+
+### GET /admin/system/plan-quotas
+
+플랜별 쿼터 정의 조회 (SCR-A-ADMIN-005 매핑)
+
+```json
+{
+  "data": [
+    { "plan": "free", "notes": 100, "cards": 500, "aiTokensMonth": 50, "storageMB": 100 },
+    { "plan": "pro", "notes": -1, "cards": -1, "aiTokensMonth": 500, "storageMB": 10240 },
+    { "plan": "team", "notes": -1, "cards": -1, "aiTokensMonthPerSeat": 1000, "storageMB": 51200 }
+  ]
+}
+```
+
+> `-1` = 무제한. AI 토큰은 Team 플랜만 seat 단위로 관리.
+
+### PUT /admin/system/plan-quotas
+
+플랜 쿼터 일괄 갱신 (**super_admin 전용**)
+
+```json
+// Request
+{
+  "quotas": [
+    { "plan": "free", "notes": 100, "cards": 500, "aiTokensMonth": 50, "storageMB": 100 },
+    { "plan": "pro", "notes": -1, "cards": -1, "aiTokensMonth": 500, "storageMB": 10240 }
+  ]
+}
+
+// Response 200
+{
+  "data": {
+    "updatedAt": "2026-05-20T10:00:00Z",
+    "auditLogId": "uuid"
+  }
+}
+```
+
+### GET /admin/system/feature-flags
+
+기능 플래그 목록 조회
+
+```json
+{
+  "data": [
+    { "key": "ai_qa_streaming", "value": true, "scope": "all" },
+    { "key": "graph_pagerank", "value": false, "scope": "pro+" },
+    { "key": "community_share_link", "value": true, "scope": "all" }
+  ]
+}
+```
+
+> `scope`: `all` | `pro+` | `team+` | 콤마 구분 플랜 코드 목록.
+
+### PUT /admin/system/feature-flags
+
+기능 플래그 일괄 갱신 (**super_admin 전용**)
+
+```json
+// Request
+{
+  "flags": [
+    { "key": "ai_qa_streaming", "value": false, "scope": "all" }
+  ]
+}
+
+// Response 200
+{
+  "data": { "updatedAt": "2026-05-20T10:00:00Z", "auditLogId": "uuid" }
+}
+```
+
+### GET /admin/system/rate-limits
+
+Rate Limit 정책 조회 (NFR-SEC-003 정합)
+
+```json
+{
+  "data": {
+    "auth": { "perMinute": 5 },
+    "api": {
+      "free": { "perMinute": 100, "burst": 20 },
+      "pro":  { "perMinute": 1000, "burst": 100 },
+      "team": { "perMinute": 3000, "burst": 200 }
+    },
+    "ai": {
+      "free": { "perDay": 10 },
+      "pro":  { "perMonth": 500 },
+      "team": { "perMonthPerSeat": 1000 }
+    }
+  }
+}
+```
+
+### PUT /admin/system/rate-limits
+
+Rate Limit 일괄 갱신 (**super_admin 전용**)
+
+```json
+// Request
+{
+  "api": { "free": { "perMinute": 100, "burst": 20 } }
+}
+
+// Response 200
+{
+  "data": { "updatedAt": "2026-05-20T10:00:00Z", "auditLogId": "uuid" }
+}
+```
+
+> 변경은 다음 토큰 버킷 갱신 주기(최대 60초)에 반영. 모든 변경은 `audit_logs`에 `system.rate_limits.update`로 기록.
 
 ### POST /admin/search/accuracy-test
 
@@ -991,6 +1123,38 @@ GET /admin/shared-content?status=reported&type=shared_deck
 { "status": "removed", "reason": "community_guidelines_violation" }
 ```
 
+### POST /admin/shared-content/bulk-status
+
+공유 콘텐츠 일괄 상태 변경 (SCR-A-ADMIN-007 매핑) — 모더레이터가 신고 다수 건을 한 번에 처리할 때 사용
+
+```json
+// Request
+{
+  "items": [
+    { "type": "shared_deck", "id": "uuid1" },
+    { "type": "shared_deck", "id": "uuid2" },
+    { "type": "shared_note", "id": "uuid3" }
+  ],
+  "status": "removed",
+  "reason": "community_guidelines_violation"
+}
+
+// Response 200
+{
+  "data": {
+    "succeeded": 3,
+    "failed": 0,
+    "results": [
+      { "type": "shared_deck",  "id": "uuid1", "status": "removed" },
+      { "type": "shared_deck",  "id": "uuid2", "status": "removed" },
+      { "type": "shared_note",  "id": "uuid3", "status": "removed" }
+    ]
+  }
+}
+```
+
+> 부분 실패 시 `succeeded` < `items.length`이며 실패 항목은 `results[i].error`에 사유가 포함된다 (HTTP 200, 결과 페이로드에서 분기). 일괄 처리도 audit_logs에 항목별로 기록.
+
 ### GET /admin/study-groups
 
 그룹 관리 목록
@@ -1007,6 +1171,28 @@ GET /admin/study-groups?status=active&limit=20&cursor=...
 // Request
 { "status": "suspended", "reason": "policy_violation" }
 ```
+
+### DELETE /admin/study-groups/{id}
+
+스터디 그룹 강제 해체 (소프트 삭제 — SCR-A-ADMIN-008 매핑) — 정지(suspend)로 부족한 심각 위반에 사용
+
+```json
+// Request
+{ "reason": "community_guidelines_violation", "notifyMembers": true }
+
+// Response 200
+{
+  "data": {
+    "id": "uuid",
+    "deletedAt": "2026-05-20T10:00:00Z",
+    "memberNotificationsSent": 18,
+    "sharedDecksUnshared": 7,
+    "sharedNotesUnshared": 12
+  }
+}
+```
+
+> 소프트 삭제: 데이터는 30일 보존 후 hard delete. 호출 즉시 그룹원에게 알림 발송 + 그룹에 공유된 덱·노트 자동 unshare. 30일 이내에는 `super_admin`이 복원 가능(별도 운영 콘솔에서 처리).
 
 ### GET /admin/data-requests
 
@@ -1952,3 +2138,4 @@ GET /notifications?limit=20&cursor=...&category=achievement
 | v1.1 | 2026-05-08 | Community, Gamification, Notification 도메인 추가. Admin 도메인 확장 (신고 관리, 공유 콘텐츠 모더레이션, 게이미피케이션 설정). expiresIn=900 확인 (Auth 4.2). | Synapse Team |
 | v1.2 | 2026-05-15 | 노트 위키링크/버전 복원/태그 관리, AI 임베딩/카드 생성 이력, Admin 사용자 관리/검색 정확도 테스트 엔드포인트 추가. 프로젝트 관리 문서 동기화. | Synapse Team |
 | v1.3 | 2026-05-20 | §4.13 Admin 도메인에 GDPR 데이터 요청 처리 엔드포인트 5개 추가: GET /admin/data-requests (목록), GET /admin/data-requests/{id} (상세), POST /admin/data-requests/{id}/execute (내보내기 실행), POST /admin/data-requests/{id}/approve-deletion (삭제 승인 + 30일 유예), POST /admin/data-requests/{id}/reject (거부). 06-A SCR-A-ADMIN-010 화면 매핑 완료. | Synapse Team |
+| v1.4 | 2026-05-20 | §4.13 Admin 도메인에 후속 9개 엔드포인트 추가: ADMIN-003 MFA 강제 해제 (PUT /admin/users/{id}/mfa), ADMIN-005 시스템 설정 6개 (GET/PUT /admin/system/plan-quotas·feature-flags·rate-limits), ADMIN-007 공유 콘텐츠 일괄 상태 변경 (POST /admin/shared-content/bulk-status), ADMIN-008 그룹 강제 해체 (DELETE /admin/study-groups/{id}). 06-A 모든 ADMIN 화면 API 매핑 TBD 잔존 사항 해소. | Synapse Team |
