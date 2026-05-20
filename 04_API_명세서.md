@@ -1008,6 +1008,117 @@ GET /admin/study-groups?status=active&limit=20&cursor=...
 { "status": "suspended", "reason": "policy_violation" }
 ```
 
+### GET /admin/data-requests
+
+GDPR 데이터 요청 목록 조회 (내보내기·삭제 요청 통합 — SCR-A-ADMIN-010 매핑)
+
+```
+GET /admin/data-requests?status=pending&type=delete&limit=20&cursor=...
+```
+
+```json
+{
+  "data": [
+    {
+      "id": "uuid",
+      "userId": "uuid",
+      "userEmail": "lee@ex.com",
+      "tenantId": "uuid",
+      "type": "delete",
+      "status": "pending",
+      "requestedAt": "2026-05-20T08:02:00Z",
+      "gracePeriodEndsAt": null
+    }
+  ],
+  "pagination": { "cursor": "...", "hasMore": true }
+}
+```
+
+> `type`: `export` | `delete`
+> `status`: `pending` | `processing` | `grace_period` | `completed` | `rejected`
+
+### GET /admin/data-requests/{id}
+
+GDPR 요청 상세 — 사용자 정보·보유 데이터 요약·실행 로그 포함
+
+```json
+{
+  "data": {
+    "id": "uuid",
+    "userId": "uuid",
+    "userEmail": "lee@ex.com",
+    "tenantId": "uuid",
+    "tenantName": "lab-WS",
+    "type": "delete",
+    "status": "processing",
+    "requestedAt": "2026-05-20T08:02:00Z",
+    "gracePeriodEndsAt": "2026-06-19T08:02:00Z",
+    "dataSummary": {
+      "notes": 142,
+      "cards": 820,
+      "attachmentsMB": 41
+    },
+    "executionLog": [
+      { "timestamp": "2026-05-20T08:02:00Z", "event": "요청 접수" },
+      { "timestamp": "2026-05-20T08:05:00Z", "event": "사용자 이메일 확인 메일 발송" },
+      { "timestamp": "2026-05-20T09:12:00Z", "event": "관리자 검토 시작 (admin@syn)" }
+    ]
+  }
+}
+```
+
+### POST /admin/data-requests/{id}/execute
+
+데이터 내보내기(`type=export`) 실행 — 백그라운드 작업 시작 후 완료 시 사용자에게 다운로드 링크 이메일 발송. `type=delete` 요청에 호출하면 `409 INVALID_REQUEST_TYPE`.
+
+```json
+// Response 202
+{
+  "data": {
+    "id": "uuid",
+    "status": "processing",
+    "jobId": "uuid",
+    "estimatedCompletion": "2026-05-20T09:15:00Z"
+  }
+}
+```
+
+### POST /admin/data-requests/{id}/approve-deletion
+
+계정 삭제(`type=delete`) 승인 — 30일 유예 카운트다운 시작. 유예 만료 시 hard delete 수행. `type=export` 요청에 호출하면 `409 INVALID_REQUEST_TYPE`.
+
+```json
+// Response 200
+{
+  "data": {
+    "id": "uuid",
+    "status": "grace_period",
+    "gracePeriodEndsAt": "2026-06-19T08:02:00Z"
+  }
+}
+```
+
+> 유예 기간 중 사용자가 로그인하면 `DELETE /me/account` 취소 흐름이 발동되어 본 요청도 `rejected (cancelled_by_user)` 상태로 종료된다.
+
+### POST /admin/data-requests/{id}/reject
+
+요청 거부 — 사유 입력 후 사용자에게 거부 알림 발송. `pending`·`processing` 상태에서만 가능.
+
+```json
+// Request
+{ "reason": "duplicate_request", "note": "이미 처리된 요청입니다." }
+
+// Response 200
+{
+  "data": {
+    "id": "uuid",
+    "status": "rejected",
+    "rejectedAt": "2026-05-20T10:00:00Z",
+    "rejectedReason": "duplicate_request"
+  }
+}
+```
+
 ### GET /admin/gamification/stats
 
 게이미피케이션 통계
@@ -1840,3 +1951,4 @@ GET /notifications?limit=20&cursor=...&category=achievement
 | v1.0 | 2026-05-07 | 최초 작성 — Auth, Tenant, Billing, Notes, Cards, SRS, Graph, AI, Stats, Import/Export, Admin, Audit 도메인 | Synapse Team |
 | v1.1 | 2026-05-08 | Community, Gamification, Notification 도메인 추가. Admin 도메인 확장 (신고 관리, 공유 콘텐츠 모더레이션, 게이미피케이션 설정). expiresIn=900 확인 (Auth 4.2). | Synapse Team |
 | v1.2 | 2026-05-15 | 노트 위키링크/버전 복원/태그 관리, AI 임베딩/카드 생성 이력, Admin 사용자 관리/검색 정확도 테스트 엔드포인트 추가. 프로젝트 관리 문서 동기화. | Synapse Team |
+| v1.3 | 2026-05-20 | §4.13 Admin 도메인에 GDPR 데이터 요청 처리 엔드포인트 5개 추가: GET /admin/data-requests (목록), GET /admin/data-requests/{id} (상세), POST /admin/data-requests/{id}/execute (내보내기 실행), POST /admin/data-requests/{id}/approve-deletion (삭제 승인 + 30일 유예), POST /admin/data-requests/{id}/reject (거부). 06-A SCR-A-ADMIN-010 화면 매핑 완료. | Synapse Team |
