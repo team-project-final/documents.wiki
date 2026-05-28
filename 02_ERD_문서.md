@@ -767,6 +767,9 @@ uq_{table}_{columns}
 | review_daily_stats | idx_review_daily_user_date | (tenant_id, user_id, review_date DESC) | B-tree |
 | ai_card_generations | idx_ai_card_gen_user | (tenant_id, user_id, created_at DESC) | B-tree |
 | payment_history | idx_payment_history_tenant | (tenant_id, subscription_id, paid_at DESC) | B-tree |
+| outbox_event | idx_outbox_due | (next_attempt_at, created_at) WHERE status='PENDING' | B-tree (partial) |
+| outbox_event | uq_outbox_event_id | (event_id) | UNIQUE |
+| user_ref | idx_user_ref_tenant | (tenant_id) | B-tree |
 
 ### 파티셔닝 전략
 
@@ -784,6 +787,95 @@ CREATE TABLE card_reviews (
     ...
 ) PARTITION BY RANGE (reviewed_at);
 ```
+
+---
+
+## 2.3.A 이벤트 발행·복제 인프라 테이블 (Outbox / Replica)
+
+> ADR-0002(Kafka + Avro + **Transactional Outbox**) 및 ADR-0003(schema-per-service)의 데이터 구현. 각 서비스는 자신의 스키마에 아래 두 부류의 테이블을 둔다.
+>
+> - **`outbox_event`** (발행 측): 도메인 변경과 **같은 트랜잭션**으로 이벤트를 적재 → Polling Relay가 Kafka로 발행 → dual-write(DB 커밋과 Kafka 발행이 따로 노는 문제) 방지.
+> - **`{aggregate}_ref`** (소비 측): 다른 서비스가 소유한 데이터의 **읽기 전용 복제본**. 도메인 이벤트로 동기화한다 (예: `engagement-svc`가 `platform-svc`의 사용자 표시정보를 캐시하는 `user_ref`).
+> - 발행/소비 **운영 규칙**(Polling Relay, OutboxMessageFactory, 멱등 처리, aggregate별 순서 보장)은 **03-A_통신_운영_상세서 §A.10~A.11** 참조.
+
+> 🎓 **신입자 안내**: 본 절의 테이블과 동기화 흐름을 비유로 먼저 잡으려면 — **신입 온보딩 포털** `flow/05b-data-sync-outbox-cqrs` 챕터(https://team-project-final.github.io/synapse-onboarding/) 또는 워크스페이스의 풀버전 단독 가이드 `Outbox-데이터동기화-신입가이드.html`을 먼저 보세요.
+
+### outbox_event (발행 측 — 모든 발행 서비스 공통)
+
+```mermaid
+erDiagram
+    outbox_event {
+        uuid id PK "UUID v7"
+        uuid tenant_id
+        varchar(64) aggregate_type "card|note|user ..."
+        uuid aggregate_id "파티션 키 구성요소"
+        bigint aggregate_version "소비측 순서/멱등 가드용"
+        varchar(128) event_type "card.reviewed → 토픽 매핑"
+        uuid event_id "CloudEvents id, 컨슈머 dedup 키"
+        jsonb payload "도메인 데이터(읽기 가능)"
+        jsonb headers "correlationid/traceparent 등"
+        varchar(16) status "PENDING|PUBLISHED|FAILED|DEAD"
+        int retry_count
+        timestamptz next_attempt_at "백오프 제어"
+        timestamptz created_at
+        timestamptz published_at
+        text last_error
+    }
+```
+
+```sql
+CREATE TABLE outbox_event (
+    id                UUID         PRIMARY KEY,                  -- UUID v7 (시간순 정렬)
+    tenant_id         UUID         NOT NULL,
+    aggregate_type    VARCHAR(64)  NOT NULL,                     -- "card", "note", "user"
+    aggregate_id      UUID         NOT NULL,                     -- 파티션 키 = 순서 보장 단위
+    aggregate_version BIGINT       NOT NULL DEFAULT 0,           -- 원본 엔티티 버전 → 소비측 가드로 전달
+    event_type        VARCHAR(128) NOT NULL,                    -- 토픽 매핑 ("card.reviewed")
+    event_id          UUID         NOT NULL,                    -- CloudEvents id (소비측 dedup)
+    payload           JSONB        NOT NULL,                    -- 도메인 데이터(조사 용이)
+    headers           JSONB,                                    -- correlationid, traceparent
+    status            VARCHAR(16)  NOT NULL DEFAULT 'PENDING',  -- PENDING|PUBLISHED|FAILED|DEAD
+    retry_count       INT          NOT NULL DEFAULT 0,
+    next_attempt_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),      -- 지수 백오프 시각
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    published_at      TIMESTAMPTZ,
+    last_error        TEXT,
+    CONSTRAINT uq_outbox_event_id UNIQUE (event_id)             -- 발행측 중복 적재 방지
+);
+
+-- Polling Relay 전용 부분 인덱스: PENDING 행만, 처리 순서대로
+CREATE INDEX idx_outbox_due
+    ON outbox_event (next_attempt_at, created_at)
+    WHERE status = 'PENDING';
+```
+
+> `payload`를 JSONB로 저장하면 장애 시 무엇이 막혔는지 바로 읽을 수 있다. Avro 직렬화는 발행 시점에 `OutboxMessageFactory`가 수행한다(03-A §A.10.3). 와이어 포맷 고정이 더 중요하면 `payload`를 `BYTEA`(이미 직렬화된 바이트)로 두는 변형도 가능 — 디버깅성 ↔ relay 단순성 트레이드오프.
+
+### user_ref (소비 측 복제본 예시 — engagement-svc)
+
+`users` 원본은 `platform-svc`가 소유한다. `engagement-svc`는 리더보드·그룹 멤버 화면에서 사용자 표시정보가 자주 필요하므로 **읽기 전용 복제본**을 둔다. `platform-svc`가 발행한 `user.registered` / `user.updated` 이벤트로 동기화한다.
+
+```sql
+CREATE TABLE user_ref (
+    user_id      UUID PRIMARY KEY,                 -- 원본 platform-svc.users.id (SoT)
+    tenant_id    UUID    NOT NULL,
+    display_name TEXT    NOT NULL,
+    avatar_url   TEXT,
+    version      BIGINT  NOT NULL,                 -- 원본 aggregate_version (역전 방지 가드)
+    deleted      BOOLEAN NOT NULL DEFAULT false,   -- tombstone (user.deleted)
+    synced_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_user_ref_tenant ON user_ref (tenant_id);
+```
+
+| 규칙 | 내용 |
+|------|------|
+| 쓰기 권한 | **소유 서비스(platform-svc)만**. 복제본은 읽기 전용 — 절대 직접 수정 금지 |
+| 동기화 | `user.*` 이벤트 소비 → `UPSERT ... WHERE EXCLUDED.version > user_ref.version` (역전·중복 방어) |
+| 삭제 | `user.deleted` → `deleted = true` (tombstone) |
+| 복제 필드 | 소비 서비스가 **실제로 쓰는 필드만** (테이블 통째 복제 금지 → 결합도 재발) |
+| 재구축 | 손상 시 compacted 토픽 리플레이 또는 원본 스냅샷 API로 전량 재적재 |
 
 ---
 
@@ -947,6 +1039,19 @@ XP 적립   → xp_events INSERT
          → AWS SES 발송 (email 채널, P1)
 
 로그아웃  → device_tokens.is_active = false (해당 기기 토큰 비활성화)
+
+[이벤트 발행 인프라 — Transactional Outbox]
+도메인 변경 → 비즈니스 테이블 UPDATE + outbox_event INSERT (★ 같은 트랜잭션, Kafka 직접 호출 없음)
+           → Polling Relay (@Scheduled + ShedLock) → outbox_event 조회 (FOR UPDATE SKIP LOCKED)
+           → Kafka 발행 (CloudEvents binary mode 헤더 + Avro body) → outbox_event.status = PUBLISHED
+           → 실패 시 retry_count++ / next_attempt_at 지수 백오프 → 한도 초과 시 status = DEAD (알람)
+           → 정리 Cron: status=PUBLISHED 7일 경과 행 purge
+
+[서비스 간 복제 — Replica 읽기모델]
+user.registered / user.updated 소비 → user_ref UPSERT
+           (ON CONFLICT (user_id) DO UPDATE ... WHERE EXCLUDED.version > user_ref.version)
+user.deleted 소비                  → user_ref.deleted = true (tombstone)
+           ※ 소비 전 processed_events(event_id)로 멱등 확인 (at-least-once 중복 방어)
 ```
 
 ---
@@ -968,4 +1073,5 @@ XP 적립   → xp_events INSERT
 | 버전 | 날짜 | 내용 | 작성자 |
 |------|------|------|--------|
 | v1.0 | 2026-05-07 | 최초 작성 | Synapse Team |
+| v1.1 | 2026-05-28 | §2.3.A 신설 — Outbox(`outbox_event`) + 서비스 간 읽기모델 복제본(`user_ref`) 테이블 명문화. 인덱스 전략·데이터 흐름에 발행/복제 경로 반영. ADR-0002/0003의 데이터 구현, 운영 규칙은 03-A §A.10~A.11 연계. | Synapse Team |
 | v1.1 | 2026-05-15 | review_daily_stats, ai_card_generations, payment_history 테이블 추가. 프로젝트 관리 문서 동기화. | Synapse Team |
